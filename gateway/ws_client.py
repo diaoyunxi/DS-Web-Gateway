@@ -57,6 +57,9 @@ class GatewayWSClient:
                 pass
         if self._task is not None:
             self._task.cancel()
+            # 等待取消真正完成：否则 stop() 返回时任务仍处于 cancelling，
+            # 调用方（含关闭流程）无法确认连接循环已退出。
+            await asyncio.gather(self._task, return_exceptions=True)
 
     @property
     def connected(self) -> bool:

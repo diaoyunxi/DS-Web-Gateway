@@ -67,25 +67,33 @@ def trailing_tool_results(messages: list[dict]) -> list[tuple[str, str]]:
     return results
 
 
+def _assistant_lines(msg: dict, content: str) -> list[str]:
+    """assistant 消息：工具调用行 + 可选正文（二者可独立存在）。"""
+    out: list[str] = []
+    calls = msg.get("tool_calls") or []
+    if calls:
+        names = ", ".join(str(c.get("function", {}).get("name", "?")) for c in calls)
+        out.append(f"assistant: （调用了工具：{names}）")
+    if content:
+        out.append(f"assistant: {content}")
+    return out
+
+
 def render_full(messages: list[dict], max_chars: int = 24000) -> str:
     """重放模式：历史渲染为单条结构化文本，超预算从最旧裁剪。"""
     lines: list[str] = []
     for msg in messages:
         role = msg.get("role", "?")
         content = _text_of(msg.get("content"))
+        # tool_calls 消息常常 content 为空：必须先渲染工具调用，
+        # 再判断是否跳过空文本，否则整条 assistant 工具调用会被丢弃。
+        if role == "assistant":
+            lines.extend(_assistant_lines(msg, content))
+            continue
         if not content:
             continue
         if role == "tool":
             lines.append(f"[工具结果 {msg.get('tool_call_id', '')}] {content}")
-        elif role == "assistant":
-            calls = msg.get("tool_calls") or []
-            if calls:
-                names = ", ".join(str(c.get("function", {}).get("name", "?")) for c in calls)
-                lines.append(f"assistant: （调用了工具：{names}）")
-                if content:
-                    lines.append(f"assistant: {content}")
-            else:
-                lines.append(f"assistant: {content}")
         elif role == "system":
             lines.append(f"[系统] {content}")
         else:
