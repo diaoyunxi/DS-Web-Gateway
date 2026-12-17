@@ -162,7 +162,7 @@ class SessionManager:
             cookies = load_cookies(self._settings)
             context = await self._engine.new_context(cookies)
             page = await context.new_page()
-            driver = DeepSeekDriver(self._engine, self._settings, page)
+            driver = DeepSeekDriver(self._engine, self._settings, page, self._alerts)
             await driver.goto_home()
             images_dir = str(Path(self._settings.data_dir) / "images" / code)
             Path(images_dir).mkdir(parents=True, exist_ok=True)

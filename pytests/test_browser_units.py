@@ -115,7 +115,7 @@ def _driver(page: _FakePage, **kwargs):
     settings = _settings(**kwargs)
     engine = _FakeEngine()
     alerts = _FakeAlerts()
-    return DeepSeekDriver(engine, settings, page), engine, alerts
+    return DeepSeekDriver(engine, settings, page, alerts), engine, alerts
 
 
 INPUT_SEL = SELECTORS["input"][0]
@@ -139,7 +139,7 @@ def test_goto_home_success():
 def test_goto_home_missing_input_raises():
     async def scenario():
         page = _FakePage({})  # 输入框始终不出现
-        driver, _, _ = _driver(generation_start_timeout=0.2)
+        driver, _, _ = _driver(page, generation_start_timeout=0.2)
         with pytest.raises(RuntimeError, match="输入框未出现"):
             await driver.goto_home()
 
@@ -151,7 +151,7 @@ def test_goto_home_missing_input_raises():
 def test_input_text_short_types_human():
     async def scenario():
         page = _FakePage({INPUT_SEL: 1})
-        driver, _, _ = _driver(typing_max_chars=100, human_pause_probability=0.0,
+        driver, _, _ = _driver(page, typing_max_chars=100, human_pause_probability=0.0,
                                typing_delay_min_ms=0, typing_delay_max_ms=0)
         await driver.input_text("你好")
         assert page.clicks == [INPUT_SEL]
@@ -164,7 +164,7 @@ def test_input_text_short_types_human():
 def test_input_text_long_uses_insert():
     async def scenario():
         page = _FakePage({INPUT_SEL: 1})
-        driver, _, _ = _driver(typing_max_chars=10)
+        driver, _, _ = _driver(page, typing_max_chars=10)
         await driver.input_text("x" * 50)
         assert page.inserted == ["x" * 50]
         assert not page.typed
@@ -175,7 +175,7 @@ def test_input_text_long_uses_insert():
 def test_input_text_no_input_raises():
     async def scenario():
         page = _FakePage({})
-        driver, _, _ = _driver(generation_start_timeout=0.2)
+        driver, _, _ = _driver(page, generation_start_timeout=0.2)
         with pytest.raises(RuntimeError, match="找不到输入框"):
             await driver.input_text("hi")
 
@@ -185,7 +185,7 @@ def test_input_text_no_input_raises():
 def test_type_human_multiline_uses_shift_enter():
     async def scenario():
         page = _FakePage({INPUT_SEL: 1})
-        driver, _, _ = _driver(typing_max_chars=1000, human_pause_probability=0.0,
+        driver, _, _ = _driver(page, typing_max_chars=1000, human_pause_probability=0.0,
                                typing_delay_min_ms=0, typing_delay_max_ms=0)
         await driver._type_human("第一行\n第二行")
         assert "".join(page.typed) == "第一行第二行"
@@ -195,12 +195,12 @@ def test_type_human_multiline_uses_shift_enter():
 def test_submit_and_fallback_click():
     async def scenario():
         page = _FakePage({STOP_SEL: 1})
-        driver, _, _ = _driver()
+        driver, _, _ = _driver(page)
         await driver.submit()
         assert page.pressed == ["Enter"]
 
         page2 = _FakePage({SEND_SEL: 1})  # 无 stop → 回车未生效 → 点击发送
-        driver2, _, _ = _driver2 = _driver(page2)
+        driver2, _, _ = _driver(page2)
         await driver2.submit_with_fallback()
         assert page2.clicks == [SEND_SEL]
 
@@ -346,7 +346,7 @@ def test_wait_generation_fast_answer():
     async def scenario():
         # 无 stop 但有 done → 秒答直接返回
         page = _FakePage({DONE_SEL: 1})
-        driver, _, _ = _driver(generation_start_timeout=0.3)
+        driver, _, _ = _driver(page, generation_start_timeout=0.3)
         await driver.wait_generation()
 
     asyncio.run(scenario())
@@ -357,7 +357,7 @@ def test_wait_generation_start_confirmed_then_done():
         counts = {STOP_SEL: 1, DONE_SEL: 1}
 
         class _Page(_FakePage):
-            async def count_for(self, selector: str) -> int:
+            def count_for(self, selector: str) -> int:
                 # stop 前两次在、之后消失
                 if selector == STOP_SEL:
                     self._stop_hits = getattr(self, "_stop_hits", 0) + 1
@@ -365,7 +365,7 @@ def test_wait_generation_start_confirmed_then_done():
                 return counts.get(selector, 0)
 
         page = _Page()
-        driver, _, _ = _driver(generation_done_timeout=10)
+        driver, _, _ = _driver(page, generation_done_timeout=10)
         await driver.wait_generation()  # 轮询到 stop 消失 → 返回
 
     asyncio.run(scenario())
@@ -374,7 +374,7 @@ def test_wait_generation_start_confirmed_then_done():
 def test_wait_generation_start_timeout_raises():
     async def scenario():
         page = _FakePage({})  # stop 不出现、done 也没有、无风控
-        driver, _, _ = _driver(generation_start_timeout=0.3)
+        driver, _, _ = _driver(page, generation_start_timeout=0.3)
         with pytest.raises(RuntimeError, match="未能确认生成开始"):
             await driver.wait_generation()
 
@@ -384,7 +384,7 @@ def test_wait_generation_start_timeout_raises():
 def test_wait_generation_done_timeout_raises():
     async def scenario():
         page = _FakePage({STOP_SEL: 1})  # stop 永远在 → 超时
-        driver, _, _ = _driver(generation_start_timeout=0.3, generation_done_timeout=0.5)
+        driver, _, _ = _driver(page, generation_start_timeout=0.3, generation_done_timeout=0.5)
         with pytest.raises(RuntimeError, match="生成超时"):
             await driver.wait_generation()
 
@@ -402,7 +402,7 @@ def test_stop_generation_paths():
         page2 = _FakePage({STOP_SEL: 1})
 
         class _Page2(_FakePage):
-            async def count_for(self, selector: str) -> int:
+            def count_for(self, selector: str) -> int:
                 self._hits = getattr(self, "_hits", 0) + 1
                 return 1 if self._hits == 1 else 0
 
@@ -466,7 +466,7 @@ def test_upload_images_thumb_confirms():
     async def scenario():
         thumb = SELECTORS["upload_thumb"][0]
         page = _FakePage({SELECTORS["file_input"][0]: 1, thumb: 2})
-        driver, _, _ = _driver(upload_wait_timeout=5)
+        driver, _, _ = _driver(page, upload_wait_timeout=5)
         assert await driver.upload_images(["/tmp/a.png", "/tmp/b.png"]) is True
         assert len(page.files_set[0]) == 2
 
@@ -477,7 +477,7 @@ def test_upload_images_thumb_never_enough():
     async def scenario():
         thumb = SELECTORS["upload_thumb"][0]
         page = _FakePage({SELECTORS["file_input"][0]: 1, thumb: 1})
-        driver, _, _ = _driver(upload_wait_timeout=0.6)
+        driver, _, _ = _driver(page, upload_wait_timeout=0.6)
         assert await driver.upload_images(["/tmp/a.png", "/tmp/b.png"]) is False
 
     asyncio.run(scenario())
@@ -486,7 +486,7 @@ def test_upload_images_thumb_never_enough():
 def test_upload_images_no_thumb_selector_blind_wait():
     async def scenario():
         page = _FakePage({SELECTORS["file_input"][0]: 1})
-        driver, _, _ = _driver(upload_wait_timeout=5)
+        driver, _, _ = _driver(page, upload_wait_timeout=5)
         assert await driver.upload_images(["/tmp/a.png"]) is True
 
     asyncio.run(scenario())
