@@ -159,7 +159,9 @@ async def push(
         done, total = await session.shard.progress(code)
         return HTMLResponse(pages.push_recorded_page(done, total))
     session.docs_hint = ""
-    session.turns += 1
+    # turns 由 ws_server._handle_chat 在 wait_generation() 结束后递增，
+    # 表示已完成的对话轮数；answer 信封只是上行结果推送，不能再 +1，
+    # 否则每轮 +2 会让 skeleton_every_n_turns 的骨架重注入频率翻倍。
     ok = await ctx.hub.send(
         AnswerNotify(
             request_id=session.request_id or "",
