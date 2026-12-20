@@ -57,6 +57,9 @@ class GatewayWSClient:
                 pass
         if self._task is not None:
             self._task.cancel()
+            # 等待取消真正完成：否则 stop() 返回时任务仍处于 cancelling，
+            # 调用方（含关闭流程）无法确认连接循环已退出。
+            await asyncio.gather(self._task, return_exceptions=True)
 
     @property
     def connected(self) -> bool:
@@ -89,6 +92,9 @@ class GatewayWSClient:
                             self._dispatch(raw)
                     finally:
                         hb.cancel()
+                        # 取消后必须真正等待心跳退出，否则 stop() 返回时
+                        # 仍可能有 in-flight send/cleanup 在关闭中的连接上执行。
+                        await asyncio.gather(hb, return_exceptions=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001

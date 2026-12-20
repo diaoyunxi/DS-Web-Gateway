@@ -121,10 +121,14 @@ class BrowserEngine:
 class DeepSeekDriver:
     """单会话的页面操作（输入 / 提交 / 生命周期 / 风控 / 上传）。"""
 
-    def __init__(self, engine: BrowserEngine, settings, page: Any) -> None:
+    def __init__(self, engine: BrowserEngine, settings, page: Any, alerts=None) -> None:
         self._engine = engine
         self._settings = settings
         self.page = page
+        # 风控检测需要发告警；此前 driver 根本没有 _alerts 属性，
+        # 一旦检测到验证码/访问频繁/登录墙，_check_risk 会抛 AttributeError，
+        # 而不是按设计"截图 + 告警 + 挂起线程等人工"。
+        self._alerts = alerts
 
     # ---------------------------------------------------------------- 基础
 
@@ -237,18 +241,25 @@ class DeepSeekDriver:
 
     # ---------------------------------------------------------------- 风控
 
+    async def _alert(self, kind: str, subject: str, body: str) -> None:
+        """风控告警：未注入 AlertManager 时至少记日志，不再抛 AttributeError。"""
+        if self._alerts is None:
+            logger.warning("[告警:%s] %s | %s（未配置告警器）", kind, subject, body[:500])
+            return
+        await self._alerts.alert(kind, subject, body)
+
     async def _check_risk(self, frequent_until: float | None = None, force: bool = False) -> None:
         for key in ("risk_captcha",):
             if await self._first_selector(key) is not None:
                 shot = await self._engine.screenshot(self.page, "risk-captcha")
-                await self._alerts.alert(
+                await self._alert(
                     "risk-captcha", "检测到验证码弹窗", f"截图: {shot}"
                 )
                 raise ThreadSuspended("检测到验证码弹窗（Turnstile）")
         if frequent_until is None or time.monotonic() < frequent_until:
             if await self._first_selector("frequent") is not None:
                 shot = await self._engine.screenshot(self.page, "risk-frequent")
-                await self._alerts.alert(
+                await self._alert(
                     "risk-frequent", "检测到访问频繁提示", f"截图: {shot}"
                 )
                 raise ThreadSuspended("检测到访问频繁提示")
@@ -256,7 +267,7 @@ class DeepSeekDriver:
         if force or await self._first_selector("input") is None:
             if await self._first_selector("login_wall") is not None:
                 shot = await self._engine.screenshot(self.page, "login-wall")
-                await self._alerts.alert(
+                await self._alert(
                     "login-wall", "疑似登录墙（cookies 过期）", f"截图: {shot}"
                 )
                 raise ThreadSuspended("疑似登录墙（cookies 过期）")

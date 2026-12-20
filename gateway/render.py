@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 # 单条消息 content 的两种形态：str 或 [{"type":"text","text":...}, {"type":"image_url",...}]
@@ -67,25 +68,47 @@ def trailing_tool_results(messages: list[dict]) -> list[tuple[str, str]]:
     return results
 
 
+def _assistant_lines(msg: dict, content: str) -> list[str]:
+    """assistant 消息：工具调用行 + 可选正文（二者可独立存在）。"""
+    out: list[str] = []
+    calls = msg.get("tool_calls") or []
+    if calls:
+        names = ", ".join(str((c.get("function") or {}).get("name", "?")) for c in calls)
+        out.append(f"assistant: （调用了工具：{names}）")
+        # 重放时模型需要靠 call id 与 arguments 把后面的 [工具结果] 关联回本次调用，
+        # 只给函数名会让工具历史残缺、续答丢失关键信息。
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            cid = str(call.get("id") or "")
+            fn = call.get("function") or {}
+            args = fn.get("arguments", "")
+            if isinstance(args, (dict, list)):
+                args = json.dumps(args, ensure_ascii=False)
+            line = f"[工具调用 {cid}] {fn.get('name', '?')}"
+            if args:
+                line += f" {args}"
+            out.append(line)
+    if content:
+        out.append(f"assistant: {content}")
+    return out
+
+
 def render_full(messages: list[dict], max_chars: int = 24000) -> str:
     """重放模式：历史渲染为单条结构化文本，超预算从最旧裁剪。"""
     lines: list[str] = []
     for msg in messages:
         role = msg.get("role", "?")
         content = _text_of(msg.get("content"))
+        # tool_calls 消息常常 content 为空：必须先渲染工具调用，
+        # 再判断是否跳过空文本，否则整条 assistant 工具调用会被丢弃。
+        if role == "assistant":
+            lines.extend(_assistant_lines(msg, content))
+            continue
         if not content:
             continue
         if role == "tool":
             lines.append(f"[工具结果 {msg.get('tool_call_id', '')}] {content}")
-        elif role == "assistant":
-            calls = msg.get("tool_calls") or []
-            if calls:
-                names = ", ".join(str(c.get("function", {}).get("name", "?")) for c in calls)
-                lines.append(f"assistant: （调用了工具：{names}）")
-                if content:
-                    lines.append(f"assistant: {content}")
-            else:
-                lines.append(f"assistant: {content}")
         elif role == "system":
             lines.append(f"[系统] {content}")
         else:

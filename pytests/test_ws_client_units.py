@@ -17,7 +17,7 @@ os.environ.setdefault("DATA_DIR", "data-test")
 
 import pytest
 
-from common.schemas import ChatAck, ErrorNotify, HelloAuth, PingMessage, PongMessage, ToolResultMessage
+from common.schemas import ChatAck, ErrorNotify, HelloAuth, PingMessage, PongMessage
 from gateway.ws_client import GatewayWSClient
 
 
@@ -157,7 +157,7 @@ def test_run_loop_hello_dispatch_and_heartbeat():
             msg = await asyncio.wait_for(queue.get(), timeout=2.0)
             assert isinstance(msg, ChatAck)
             await asyncio.sleep(0.2)  # 覆盖心跳发送
-            assert any('"type": "ping"' in s for s in fake.sent)
+            assert any('"type":"ping"' in s for s in fake.sent)
             assert fake.sent[0] == HelloAuth(secret="s").model_dump_json()
         finally:
             ws_client_mod.websockets.connect = original_connect  # type: ignore[assignment]
