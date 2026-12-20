@@ -75,11 +75,17 @@ class PendingCallRegistry:
     def get(self, call_id: str) -> PendingCall | None:
         return self._calls.get(call_id)
 
-    async def set_result(self, call_id: str, content: str) -> bool:
-        """②回传工具结果：唤醒挂起中的 /result。已消费/不存在返回 False。"""
+    async def set_result(self, call_id: str, content: str, code: str | None = None) -> bool:
+        """②回传工具结果：唤醒挂起中的 /result。已消费/不存在返回 False。
+
+        注册表是全局共享的，``code`` 传入时必须与登记时的会话一致，
+        否则一个会话可以给另一个会话的 call_id 写入工具结果。
+        """
         async with self._lock:
             call = self._calls.get(call_id)
             if call is None or call.consumed:
+                return False
+            if code is not None and call.code != code:
                 return False
             call.result = content
             call.event.set()

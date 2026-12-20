@@ -228,7 +228,7 @@ async def _handle_tool_result(ctx, msg: ToolResultMessage) -> None:
     # 后续 answer/tool_call 归属本轮 HTTP 请求
     session.request_id = msg.request_id
     content = msg.content[: ctx.settings.result_max_bytes]
-    ok = await session.pending.set_result(msg.call_id, content)
+    ok = await session.pending.set_result(msg.call_id, content, code=session.code)
     if not ok:
         await ctx.hub.send(
             ErrorNotify(

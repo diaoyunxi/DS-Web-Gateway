@@ -130,6 +130,10 @@ class SessionManager:
         self._sessions: dict[str, Session] = {}   # code -> session
         self._by_key: dict[str, str] = {}         # session_key -> code
         self._sem = asyncio.Semaphore(settings.max_contexts)
+        # 同一 session_key 的「查不到 → acquire → 建上下文」必须串行：否则两个
+        # 并发请求都通过 get_by_key 的 miss 检查，各建一个 context，后写 _by_key
+        # 覆盖前者，被覆盖的会话泄漏（占着信号量、context、images_dir 永不释放）。
+        self._create_lock = asyncio.Lock()
 
     # ---------------------------------------------------------------- 查询
 
@@ -143,50 +147,51 @@ class SessionManager:
     # ---------------------------------------------------------------- 创建/获取
 
     async def get_or_create(self, session_key: str, tools: list[dict]) -> tuple[Session, bool]:
-        session = self.get_by_key(session_key)
-        if session is not None:
-            if tools:
-                session.tools = tools
-            session.last_active = time.time()
-            return session, False
-        try:
-            await asyncio.wait_for(
-                self._sem.acquire(), timeout=self._settings.acquire_timeout
-            )
-        except asyncio.TimeoutError as exc:
-            raise CapacityError(
-                f"浏览器上下文已达上限（{self._settings.max_contexts}），请稍后重试"
-            ) from exc
-        try:
-            code = secrets.token_hex(16)  # 128bit 高熵
-            cookies = load_cookies(self._settings)
-            context = await self._engine.new_context(cookies)
-            page = await context.new_page()
-            driver = DeepSeekDriver(self._engine, self._settings, page, self._alerts)
-            await driver.goto_home()
-            images_dir = str(Path(self._settings.data_dir) / "images" / code)
-            Path(images_dir).mkdir(parents=True, exist_ok=True)
-            session = Session(
-                code=code,
-                session_key=session_key,
-                context=context,
-                page=page,
-                driver=driver,
-                lock=asyncio.Lock(),
-                tools=tools or [],
-                created_at=time.time(),
-                last_active=time.time(),
-                images_dir=images_dir,
-                shard=self._shard,
-                pending=self._pending,
-            )
-            self._sessions[code] = session
-            self._by_key[session_key] = code
-            logger.info("新上下文 code=%s… session_key=%s", code[:8], session_key)
-            return session, True
-        except Exception:
-            self._sem.release()
-            raise
+        async with self._create_lock:
+            session = self.get_by_key(session_key)
+            if session is not None:
+                if tools:
+                    session.tools = tools
+                session.last_active = time.time()
+                return session, False
+            try:
+                await asyncio.wait_for(
+                    self._sem.acquire(), timeout=self._settings.acquire_timeout
+                )
+            except asyncio.TimeoutError as exc:
+                raise CapacityError(
+                    f"浏览器上下文已达上限（{self._settings.max_contexts}），请稍后重试"
+                ) from exc
+            try:
+                code = secrets.token_hex(16)  # 128bit 高熵
+                cookies = load_cookies(self._settings)
+                context = await self._engine.new_context(cookies)
+                page = await context.new_page()
+                driver = DeepSeekDriver(self._engine, self._settings, page, self._alerts)
+                await driver.goto_home()
+                images_dir = str(Path(self._settings.data_dir) / "images" / code)
+                Path(images_dir).mkdir(parents=True, exist_ok=True)
+                session = Session(
+                    code=code,
+                    session_key=session_key,
+                    context=context,
+                    page=page,
+                    driver=driver,
+                    lock=asyncio.Lock(),
+                    tools=tools or [],
+                    created_at=time.time(),
+                    last_active=time.time(),
+                    images_dir=images_dir,
+                    shard=self._shard,
+                    pending=self._pending,
+                )
+                self._sessions[code] = session
+                self._by_key[session_key] = code
+                logger.info("新上下文 code=%s… session_key=%s", code[:8], session_key)
+                return session, True
+            except Exception:
+                self._sem.release()
+                raise
 
     # ---------------------------------------------------------------- 驱逐/清理
 
