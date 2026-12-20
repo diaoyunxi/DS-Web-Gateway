@@ -186,6 +186,35 @@ def test_get_or_create_creates_and_reuses():
     asyncio.run(scenario())
 
 
+def test_concurrent_get_or_create_same_key_shares_one_context():
+    """两个并发请求带同一 session_key 时，只能建一个上下文。
+
+    get_by_key miss → acquire 信号量 → new_context 之间若没有互斥，两次调用
+    会各建一个 context，后写 _by_key 覆盖前者，被覆盖会话连同信号量额度一起泄漏。
+    """
+    async def scenario():
+        manager, engine = _manager(max_contexts=3)
+
+        async def slow_new_context(cookies):
+            # 制造 await 切换点，确保两个任务的创建过程交错
+            await asyncio.sleep(0.01)
+            return await _FakeEngine.new_context(engine, cookies)
+
+        engine.new_context = slow_new_context
+        results = await asyncio.gather(
+            manager.get_or_create("u1", []),
+            manager.get_or_create("u1", []),
+        )
+        assert results[0][0] is results[1][0], "同 key 必须复用同一个 Session"
+        assert sorted(r[1] for r in results) == [False, True]
+        assert len(engine.contexts) == 1, "不能创建两个浏览器上下文"
+        assert len(manager._sessions) == 1
+        assert manager.get_by_key("u1") is results[0][0]
+        assert manager._sem._value == 2, "只应占用一个信号量额度"
+
+    asyncio.run(scenario())
+
+
 def test_get_or_create_capacity_error():
     async def scenario():
         manager, engine = _manager(max_contexts=1, acquire_timeout=0.2)
