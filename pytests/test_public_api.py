@@ -181,6 +181,8 @@ def test_public_api():
             assert r.status_code == 200 and "本轮结束" in r.text
             assert len(sent) == 2 and isinstance(sent[1], AnswerNotify)
             assert sent[1].content == "第一段第三段"
+            # 上行 answer 不应自行增加 turns；轮次由 _handle_chat 的生成流程维护
+            assert ctx.manager.get_by_code("c1").turns == 0
 
             # ---- push: 错误信封 → 200 自纠正页 + docs_hint ----
             r = await client.get(
