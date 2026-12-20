@@ -210,7 +210,7 @@ async def chat_completions(
 
     # ---- 非流式 ----
     try:
-        outcome = await _pump(request_id, queue)
+        outcome = await _pump(request_id, queue, session_key)
     except UpstreamError as exc:
         ws.unregister(request_id)
         return JSONResponse(
@@ -236,7 +236,7 @@ async def chat_completions(
     return JSONResponse(_completion(chunk_id, model, outcome.content, None, finish_reason="stop"))
 
 
-async def _pump(request_id: str, queue: asyncio.Queue):
+async def _pump(request_id: str, queue: asyncio.Queue, session_key: str = "default"):
     """等待本轮结果：tool_call（finish=tool_calls）或 answer（finish=stop）。"""
     settings = get_settings()
     ws = get_ws_client()
@@ -252,7 +252,9 @@ async def _pump(request_id: str, queue: asyncio.Queue):
             if isinstance(msg, (ToolCallNotify, AnswerNotify)):
                 return msg
     except asyncio.TimeoutError as exc:
-        await ws.send(StopMessage(request_id=request_id))
+        # session_key 必须与发起 chat 时一致，否则①按默认会话找错了上下文，
+        # 停止按钮点不到真正生成中的那个会话，线程也不会被复位。
+        await ws.send(StopMessage(request_id=request_id, session_key=session_key))
         raise UpstreamError("等待①响应超时") from exc
     except UpstreamError:
         raise
@@ -272,7 +274,7 @@ async def _stream(
     try:
         yield _chunk(chunk_id, model, {"role": "assistant"})
         try:
-            outcome = await _pump(request_id, queue)
+            outcome = await _pump(request_id, queue, session_key)
         except UpstreamError as exc:
             yield _chunk(chunk_id, model, {"content": f"[网关错误] {exc}"})
             yield _chunk(chunk_id, model, {}, finish_reason="stop")
