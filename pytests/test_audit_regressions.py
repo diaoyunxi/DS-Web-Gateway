@@ -142,6 +142,22 @@ def test_render_full_skips_truly_empty_assistant():
     assert "assistant:" not in text
 
 
+def test_render_full_includes_tool_call_id_and_arguments():
+    """重放时模型要能把 [工具结果] 关联回调用并知道入参。"""
+    msgs = [
+        {"role": "user", "content": "查天气"},
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_1",
+            "function": {"name": "get_weather", "arguments": '{"city":"成都"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "晴 18℃"},
+    ]
+    text = render_full(msgs)
+    assert "[工具调用 call_1] get_weather" in text
+    assert '{"city":"成都"}' in text
+    assert "[工具结果 call_1] 晴 18℃" in text
+
+
 # ---------------------------------------------------------------- WS 停止语义
 
 def _client() -> GatewayWSClient:
@@ -161,6 +177,65 @@ def test_stop_awaits_cancelled_run_task():
         await client.stop()
         assert client._closing
         assert client._task.cancelled() or client._task.done()
+
+    asyncio.run(scenario())
+
+
+def test_run_awaits_heartbeat_after_cancel(monkeypatch):
+    """连接循环退出时心跳任务必须已结束，不能在 stop() 后残留 in-flight send。"""
+    import gateway.ws_client as ws_mod
+
+    hb_started = asyncio.Event()
+
+    class _WS:
+        def __init__(self):
+            self._q: asyncio.Queue = asyncio.Queue()
+
+        async def send(self, data):
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self._q.get()
+
+        async def close(self):
+            self._q.put_nowait(_SENTINEL)
+
+    _SENTINEL = object()
+
+    class _Connect:
+        def __init__(self, ws):
+            self.ws = ws
+
+        async def __aenter__(self):
+            return self.ws
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def scenario():
+        client = _client()
+        client._settings.ws_heartbeat = 0.01
+        ws = _WS()
+        monkeypatch.setattr(ws_mod.websockets, "connect", lambda *a, **k: _Connect(ws))
+        orig_hb = client._heartbeat
+
+        async def tracked_hb(conn):
+            hb_started.set()
+            return await orig_hb(conn)
+
+        monkeypatch.setattr(client, "_heartbeat", tracked_hb)
+        await client.start()
+        await client.wait_connected(2.0)
+        await hb_started.wait()
+        await client.stop()
+        # 若 _run 只在 finally 里 cancel 而不 await，stop() 返回时任务仍可能存活
+        alive = [t for t in asyncio.all_tasks()
+                 if t is not asyncio.current_task() and not t.done()
+                 and "heartbeat" in str(t.get_coro())]
+        assert not alive, f"心跳任务未在 stop 前结束: {alive}"
 
     asyncio.run(scenario())
 

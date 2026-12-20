@@ -92,6 +92,9 @@ class GatewayWSClient:
                             self._dispatch(raw)
                     finally:
                         hb.cancel()
+                        # 取消后必须真正等待心跳退出，否则 stop() 返回时
+                        # 仍可能有 in-flight send/cleanup 在关闭中的连接上执行。
+                        await asyncio.gather(hb, return_exceptions=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001

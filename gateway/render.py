@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 # 单条消息 content 的两种形态：str 或 [{"type":"text","text":...}, {"type":"image_url",...}]
@@ -72,8 +73,22 @@ def _assistant_lines(msg: dict, content: str) -> list[str]:
     out: list[str] = []
     calls = msg.get("tool_calls") or []
     if calls:
-        names = ", ".join(str(c.get("function", {}).get("name", "?")) for c in calls)
+        names = ", ".join(str((c.get("function") or {}).get("name", "?")) for c in calls)
         out.append(f"assistant: （调用了工具：{names}）")
+        # 重放时模型需要靠 call id 与 arguments 把后面的 [工具结果] 关联回本次调用，
+        # 只给函数名会让工具历史残缺、续答丢失关键信息。
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            cid = str(call.get("id") or "")
+            fn = call.get("function") or {}
+            args = fn.get("arguments", "")
+            if isinstance(args, (dict, list)):
+                args = json.dumps(args, ensure_ascii=False)
+            line = f"[工具调用 {cid}] {fn.get('name', '?')}"
+            if args:
+                line += f" {args}"
+            out.append(line)
     if content:
         out.append(f"assistant: {content}")
     return out
