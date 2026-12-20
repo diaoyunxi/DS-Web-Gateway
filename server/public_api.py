@@ -194,7 +194,9 @@ async def result(
         _telemetry(request, ctx, "result-bad-code", code)
         return HTMLResponse(pages.result_missing_page("该 code 不对应任何活跃会话。"))
     call = session.pending.get(call_id)
-    if call is None:
+    if call is None or call.code != code:
+        # pending 注册表全局共享，必须确认 call_id 属于本次请求的 code，
+        # 否则拿到别人的 call_id 就能读取并消费其它会话的工具结果。
         _telemetry(request, ctx, "result-bad-call", code, call_id)
         return HTMLResponse(pages.result_missing_page("call_id 不存在或已过期。"))
     session.last_active = time.time()
