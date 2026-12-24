@@ -93,24 +93,31 @@ async def _to_data_uri(url: str) -> str | None:
         assert_public_image_url(url)
         async with httpx.AsyncClient(follow_redirects=False) as client:
             for _ in range(4):
-                resp = await client.get(url, timeout=_IMAGE_DOWNLOAD_TIMEOUT)
-                if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
-                    url = urljoin(url, resp.headers["location"])
-                    assert_public_image_url(url)
-                    continue
-                break
+                # 必须用 stream + aiter_bytes 边读边计数；client.get() 会先把
+                # 整个响应体缓冲进内存，之后再做 len(content) 检查，10MB 限额
+                # 形同虚设，任意公网 URL 都能让网关 OOM (CWE-400)。
+                async with client.stream("GET", url, timeout=_IMAGE_DOWNLOAD_TIMEOUT) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                        url = urljoin(url, resp.headers["location"])
+                        assert_public_image_url(url)
+                        continue
+                    resp.raise_for_status()
+                    mime = resp.headers.get("content-type", "image/png").split(";")[0].strip()
+                    if mime not in ("image/png", "image/jpeg", "image/webp"):
+                        logger.warning("代下载图片类型不支持: %s", mime)
+                        return None
+                    chunks: list[bytes] = []
+                    size = 0
+                    async for chunk in resp.aiter_bytes():
+                        size += len(chunk)
+                        if size > _MAX_IMAGE_DOWNLOAD:
+                            logger.warning("代下载图片超过 %.1fMB，跳过", _MAX_IMAGE_DOWNLOAD / 1e6)
+                            return None
+                        chunks.append(chunk)
+                    content = b"".join(chunks)
+                    return f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
             else:
                 raise ValueError("图片下载重定向次数过多")
-            resp.raise_for_status()
-            content = resp.content
-            if len(content) > _MAX_IMAGE_DOWNLOAD:
-                logger.warning("代下载图片超过 %.1fMB，跳过", _MAX_IMAGE_DOWNLOAD / 1e6)
-                return None
-            mime = resp.headers.get("content-type", "image/png").split(";")[0].strip()
-            if mime not in ("image/png", "image/jpeg", "image/webp"):
-                logger.warning("代下载图片类型不支持: %s", mime)
-                return None
-            return f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
     except Exception as exc:  # noqa: BLE001
         logger.warning("代下载图片失败 %s: %s", url[:80], exc)
         return None
